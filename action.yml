@@ -40,7 +40,7 @@ outputs:
     value: ${{ steps.install.outputs.version }}
   cache-hit:
     description: Whether a cache was restored, from this commit or an earlier one.
-    value: ${{ steps.restore.outputs.cache-matched-key != '' || steps.cache.outputs.cache-matched-key != '' }}
+    value: ${{ steps.cache-status.outputs.hit || 'false' }}
 runs:
   using: composite
   steps:
@@ -51,9 +51,42 @@ runs:
       env:
         REQUESTED: ${{ inputs.version }}
       run: |
+        read_pin() {
+          sed -n 's/^[[:space:]]*silk-version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$1" | head -n 1
+        }
         version=${REQUESTED#v}
         if [ -z "$version" ] && [ -f silk.toml ]; then
-          version=$(sed -n 's/^[[:space:]]*silk-version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' silk.toml | head -n 1)
+          version=$(read_pin silk.toml)
+          if [ -z "$version" ] && grep -q '^[[:space:]]*\[workspace\]' silk.toml; then
+            # A workspace root usually pins silk-version in its members rather than the root manifest.
+            patterns=$(awk '
+              /^[[:space:]]*\[/ { in_ws = ($0 ~ /^[[:space:]]*\[workspace\][[:space:]]*(#.*)?$/); in_m = 0; next }
+              in_ws && /^[[:space:]]*members[[:space:]]*=/ { in_m = 1 }
+              in_ws && in_m {
+                line = $0
+                sub(/#.*/, "", line)
+                while (match(line, /"[^"]*"/)) {
+                  print substr(line, RSTART + 1, RLENGTH - 2)
+                  line = substr(line, RSTART + RLENGTH)
+                }
+                if ($0 ~ /\]/) in_m = 0
+              }
+            ' silk.toml)
+            while IFS= read -r pat; do
+              [ -n "$pat" ] || continue
+              for dir in $pat; do
+                if [ -f "$dir/silk.toml" ]; then
+                  pin=$(read_pin "$dir/silk.toml")
+                  if [ -n "$pin" ] && [ "$pin" != 0.0.0 ]; then
+                    version=$pin
+                    break 2
+                  fi
+                fi
+              done
+            done <<EOF
+        $patterns
+        EOF
+          fi
         fi
         # A project pinned to 0.0.0 builds with whatever Silk is installed.
         if [ "$version" = 0.0.0 ]; then version=; fi
@@ -190,3 +223,30 @@ runs:
         path: ${{ steps.key.outputs.paths }}
         key: ${{ steps.key.outputs.prefix }}${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
         restore-keys: ${{ steps.key.outputs.prefix }}
+
+    # actions/cache@v5 only sets cache-hit on an exact primary-key match and does not emit
+    # cache-matched-key; a lightweight lookup-only check detects prefix restores from earlier commits.
+    - name: Check whether an earlier Silk cache was restored
+      id: cache-lookup
+      if: inputs.cache == 'true' && steps.key.outputs.save == 'true' && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/restore@v5
+      with:
+        path: ${{ steps.key.outputs.paths }}
+        key: ${{ steps.key.outputs.prefix }}${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: ${{ steps.key.outputs.prefix }}
+        lookup-only: true
+
+    - name: Record cache status
+      id: cache-status
+      if: inputs.cache == 'true'
+      shell: bash
+      env:
+        RESTORE_KEY: ${{ steps.restore.outputs.cache-matched-key }}
+        EXACT_HIT: ${{ steps.cache.outputs.cache-hit }}
+        LOOKUP_KEY: ${{ steps.cache-lookup.outputs.cache-matched-key }}
+      run: |
+        if [ -n "$RESTORE_KEY" ] || [ "$EXACT_HIT" = true ] || [ -n "$LOOKUP_KEY" ]; then
+          echo "hit=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "hit=false" >> "$GITHUB_OUTPUT"
+        fi
