@@ -19,8 +19,9 @@ jobs:
 1. Installs the Silk version the project pins as `silk-version` in `silk.toml`, or the latest
    release when it pins none, and puts `silk` on `PATH`.
 2. Installs Clang 22 and lld when the runner has none, and sets `SILK_CLANG`.
-3. Restores the project's `build` directory and the git dependencies in `~/.silk/git` from the
-   latest run of the same job, and saves them again when a job on the default branch passes.
+3. Restores the project's `build` directory, git dependencies in `~/.silk/git`, and native archives
+   in `~/.silk/archives` from the latest run of the same job, and saves them again when a job on
+   the default branch passes.
 
 ## Why the cache is safe to restore
 

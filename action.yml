@@ -165,6 +165,7 @@ runs:
             if [ -n "$line" ]; then echo "$PWD/$line"; fi
           done
           echo "$HOME/.silk/git"
+          echo "$HOME/.silk/archives"
           echo 'SILK_PATHS'
         } >> "$GITHUB_OUTPUT"
         save=false
