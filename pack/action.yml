@@ -8,7 +8,7 @@ inputs:
     description: The directory of the executable package, relative to the workspace.
     default: '.'
   targets:
-    description: The targets to build, separated by spaces or lines. Empty builds the package's `[build].targets`, or the host.
+    description: The targets to build, separated by spaces or lines. Empty builds the targets planned by the package's `Plan` task, or the host.
     default: ''
   artifact-name:
     description: >-

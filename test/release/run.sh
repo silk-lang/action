@@ -28,11 +28,16 @@ unset SILK_SIGNING_PASSWORD
 export INPUT_SIGNING_KEY INPUT_SIGNING_PASSWORD=secret INPUT_REQUIRE_SIGNATURE=true
 INPUT_SIGNING_KEY=$(cat "$root/release.key")
 
+silk_version=$(silk --version | sed -n 's/^silk v\([^+[:space:]]*\).*/\1/p')
+if [ -z "$silk_version" ] || [ "$silk_version" = 0.0.0 ]; then
+  silk_version=$(silk use which 2>/dev/null | head -n 1 | awk '{print $1}' | sed 's/+.*//')
+fi
+
 lib="$root/lib"
 mkdir -p "$lib/src"
 git -C "$lib" init --quiet -b main
 git -C "$lib" remote add origin "$GH_REMOTE"
-printf '[package]\nname = "greeter"\nversion = "0.1.0"\nkind = "library"\nsource = "src"\n' > "$lib/silk.toml"
+printf '[package]\nname = "greeter"\nversion = "0.1.0"\nsilk-version = "%s"\nkind = "library"\nsource = "src"\n' "$silk_version" > "$lib/silk.toml"
 printf 'pub fn greet() -> i32 { return 42 }\n' > "$lib/src/lib.silk"
 printf 'build\n' > "$lib/.gitignore"
 cp "$root/release.pub" "$lib/minisign.pub"
@@ -141,7 +146,7 @@ mkdir -p "$tool/src"
 git -C "$tool" init --quiet -b main
 git --git-dir="$GH_REMOTE" update-ref -d refs/heads/main
 git -C "$tool" remote add origin "$GH_REMOTE"
-printf '[package]\nname = "hi"\nversion = "0.1.0"\nkind = "executable"\nsource = "src"\nmain = "main.silk"\n' > "$tool/silk.toml"
+printf '[package]\nname = "hi"\nversion = "0.1.0"\nsilk-version = "%s"\nkind = "executable"\nsource = "src"\nmain = "main.silk"\n' "$silk_version" > "$tool/silk.toml"
 printf 'pub fn main() -> i32 { return 0 }\n' > "$tool/src/main.silk"
 printf 'build\n' > "$tool/.gitignore"
 cp "$root/release.pub" "$tool/minisign.pub"
@@ -163,5 +168,83 @@ if INPUT_BINARIES=artifacts INPUT_ARTIFACTS="$root/artifacts" INPUT_TAG_PREFIX=h
   echo "FAILED: accepted an archive of another package" >&2; exit 1
 fi
 checks=$((checks + 1))
+
+echo "11. auto binaries uses plan without kind and hides secrets from tasks"
+planapp="$root/planapp"
+mkdir -p "$planapp/src"
+git -C "$planapp" init --quiet -b main
+git --git-dir="$GH_REMOTE" update-ref -d refs/heads/main
+git -C "$planapp" remote add origin "$GH_REMOTE"
+printf '[package]\nname = "planapp"\nversion = "0.1.0"\nsilk-version = "%s"\n' "$silk_version" > "$planapp/silk.toml"
+printf 'pub fn main() -> i32 { return 0 }\n' > "$planapp/src/main.silk"
+cat <<'EOF' > "$planapp/src/tasks.silk"
+import silk.build.graph { Compilation, Options }
+import silk.build.tasks { Standard, StandardError }
+import silk.cli.command { Command, CommandLine, Opt }
+import silk.cli.task { Task, TaskSet }
+import silk.collections.bytes { Bytes }
+import silk.core.option { Option }
+import silk.mem.allocator { Allocator }
+import silk.system.child_process { ChildProcess }
+import silk.system.filesystem { FileSystem }
+import silk.system.host_input { HostInput }
+import silk.text.string { String }
+
+union Tasks {
+  Build { pub options: Options, pub out: String },
+  Plan { pub options: Options },
+}
+
+impl CommandLine for Tasks {
+  static fn command() -> Command<Tasks> {
+    return Command<Tasks>.make("tasks", "Release test tasks")
+      |> Command.variant("Build", "Build")
+      |> Command.variant("Plan", "Plan")
+      |> Command.flatten("options")
+      |> Command.option("out", Opt.about("out"))
+  }
+}
+
+impl TaskSet for Tasks {
+  effect fn perform(self: Tasks) -> ()
+    ! StandardError
+    ? &mut HostInput | &mut Allocator | &mut ChildProcess | &mut FileSystem {
+    if let Option<Bytes>.Some { .. } = move run HostInput.variableNamed("GITHUB_TOKEN") {
+      run Task.abort("secret reached tasks")
+    }
+    if let Option<Bytes>.Some { .. } = move run HostInput.variableNamed("GH_TOKEN") {
+      run Task.abort("secret reached tasks")
+    }
+    if let Option<Bytes>.Some { .. } = move run HostInput.variableNamed("SILK_SIGNING_KEY") {
+      run Task.abort("secret reached tasks")
+    }
+    if let Option<Bytes>.Some { .. } = move run HostInput.variableNamed("SILK_SIGNING_PASSWORD") {
+      run Task.abort("secret reached tasks")
+    }
+    match move self {
+      Tasks.Build { options, out } => run Standard.build(run Compilation.fromPackage(&options), out.view())
+      Tasks.Plan { options } => run Standard.plan(run Compilation.fromPackage(&options))
+    }
+  }
+}
+
+pub effect fn main() -> i32 ? &mut HostInput { return run Task.main<Tasks>() }
+EOF
+printf 'build\n' > "$planapp/.gitignore"
+cp "$root/release.pub" "$planapp/minisign.pub"
+(cd "$planapp" && silk change minor "Plan check" > /dev/null)
+commit "$planapp" "Init"
+rm -f "$GH_STATE/pr-number"
+GITHUB_TOKEN=secret-token INPUT_TOKEN=secret-token INPUT_PUBLISH=auto release "$planapp"
+same "$(out mode)" publish
+same "$(out tag)" v0.2.0
+check test -n "$(out assets | jq -r '.archives[0].binaries[0].path')"
+
+echo "12. pre-packed directory is reused and library auto skips binaries"
+prepacked="$root/prepacked"
+mkdir -p "$prepacked/assets"
+(cd "$lib" && silk pack --json --output "$prepacked/assets" > "$prepacked/pack.json")
+INPUT_PACKED_DIR="$prepacked" INPUT_PUBLISH=auto INPUT_BINARIES=false release "$lib"
+same "$(out mode)" none
 
 echo "release action: $checks checks passed"

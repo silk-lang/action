@@ -36,7 +36,7 @@ inputs:
     default: ${{ github.run_number }}
   binaries:
     description: >-
-      `auto` packs binaries when the package is an executable; `true` and `false` do what they
+      `auto` plans without secrets and packs binaries when the build plan emits root final executables; `true` and `false` do what they
       say; `artifacts` takes the archives the pack action uploaded from other jobs.
     default: auto
   artifact-pattern:
@@ -116,6 +116,65 @@ runs:
         pattern: ${{ inputs.artifact-pattern }}
         path: ${{ runner.temp }}/silk-pack-artifacts
         merge-multiple: true
+    - name: Pack release assets without secrets
+      id: prepack
+      if: inputs.mode != 'version'
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      env:
+        INPUT_BINARIES: ${{ inputs.binaries }}
+        INPUT_TAG_PREFIX: ${{ inputs.tag-prefix }}
+      run: |
+        set -euo pipefail
+        for f in .changes/*.md; do
+          if [ -f "$f" ]; then exit 0; fi
+        done
+        [ -f silk.toml ] || exit 0
+        unset GITHUB_TOKEN GH_TOKEN SILK_SIGNING_KEY SILK_SIGNING_PASSWORD
+        release_json=$(silk change release --json 2>/dev/null) || exit 0
+        tag="${INPUT_TAG_PREFIX}$(printf '%s' "$release_json" | jq -r .tag)"
+        if git rev-parse -q --verify "refs/tags/$tag" >/dev/null 2>&1; then
+          exit 0
+        fi
+        plan_root() {
+          local dir=$PWD top
+          top=$(git rev-parse --show-toplevel 2>/dev/null || printf /)
+          while :; do
+            if [ -f "$dir/silk.toml" ] && grep -Eq '^[[:space:]]*\[workspace\]([[:space:]]*(#.*)?)?$' "$dir/silk.toml"; then
+              printf '%s\n' "$dir"
+              return
+            fi
+            if [ "$dir" = "$top" ] || [ "$dir" = / ]; then
+              printf '%s\n' "$PWD"
+              return
+            fi
+            dir=$(dirname "$dir")
+          done
+        }
+        with_binaries=$INPUT_BINARIES
+        if [ "$with_binaries" = auto ]; then
+          with_binaries=false
+          silk plan --release > /dev/null
+          req_dir="$(plan_root)/build/requests"
+          if [ -f "$req_dir/plan.json" ]; then
+            for req in $(jq -r '(.roots // .files // [])[]' "$req_dir/plan.json"); do
+              [ -f "$req_dir/$req" ] || continue
+              art=$(sed -n 's/^[[:space:]]*artifact[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$req_dir/$req" | head -n 1)
+              em=$(sed -n 's/^[[:space:]]*emit[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$req_dir/$req" | head -n 1)
+              if [ "$art" = executable ] && [ "$em" = final ]; then
+                with_binaries=true
+                break
+              fi
+            done
+          fi
+        fi
+        flags=()
+        if [ "$with_binaries" = true ]; then flags+=(--bin); fi
+        prepack_dir="$RUNNER_TEMP/silk-prepacked"
+        rm -rf "$prepack_dir"
+        mkdir -p "$prepack_dir/assets"
+        silk pack --json --output "$prepack_dir/assets" ${flags[@]+"${flags[@]}"} > "$prepack_dir/pack.json"
+        echo "packed-dir=$prepack_dir" >> "$GITHUB_OUTPUT"
     - name: Release
       id: release
       shell: bash
@@ -129,6 +188,7 @@ runs:
         INPUT_SNAPSHOT_NUMBER: ${{ inputs.snapshot-number }}
         INPUT_BINARIES: ${{ inputs.binaries }}
         INPUT_ARTIFACTS: ${{ runner.temp }}/silk-pack-artifacts
+        INPUT_PACKED_DIR: ${{ steps.prepack.outputs.packed-dir }}
         INPUT_SIGNING_KEY: ${{ inputs.signing-key }}
         INPUT_SIGNING_PASSWORD: ${{ inputs.signing-password }}
         INPUT_PUBLIC_KEY: ${{ inputs.public-key }}

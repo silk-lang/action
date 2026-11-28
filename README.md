@@ -82,7 +82,7 @@ commands can share one by giving both the same `cache-key`:
 
 ## A project that writes somewhere else
 
-If `[workspace].output-dir` or `[build].output-dir` names a directory other than `build`, list it:
+If your build tasks write cacheable outputs to a directory other than `build`, list it:
 
 ```yaml
 - uses: silk-lang/action@v1
@@ -139,7 +139,7 @@ the pull request must run CI.
 | --- | --- |
 | `<name>-<version>.tar.gz` | The source archive. A consumer depends on it with `silk add <url>`, pinned by its SHA-256. |
 | `<name>-<version>.docs.json` | The package's documentation. |
-| `<name>-<version>-<target>.tar.gz` | One per target, for an executable package: `bin/<name>` with the README, license and changelog. |
+| `<name>-<version>-<target>.tar.gz` or `.zip` | One per planned target for packages whose build plan emits root executables: `bin/<executable>` with the README, license and changelog (`.zip` on Windows targets). |
 | `changes-snapshot.toml` | Lets `silk change since <dependency>` list what changed for a consumer who upgrades. |
 | `SHA256SUMS` | The checksum of every asset. |
 | `*.minisig` | A minisign signature of every asset and of `SHA256SUMS`. |
@@ -174,8 +174,7 @@ apt or Homebrew when the runner has none.
 
 ## Binaries that need a runner per platform
 
-An executable package whose targets all build on one runner needs nothing more: the release
-action packs `[build].targets` with `silk pack --bin`. When a target needs its own runner, a
+An executable package whose targets all build on one runner needs nothing more: in `binaries: auto` mode, the release action plans the package without secrets, checks whether the build plan emits any root final executable, and runs `silk pack --bin` (in an unprivileged pre-pack step when publishing directly from the checked-out commit). When a target needs its own runner, a
 matrix job packs with the pack action and the release job collects what the jobs uploaded:
 
 ```yaml
