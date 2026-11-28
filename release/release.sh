@@ -64,8 +64,46 @@ release_json=
 load_release() { release_json=$(silk change release --json 2>"$work/release.err") || return 1; }
 field() { printf '%s' "$release_json" | jq -r ".$1"; }
 
-manifest_kind() {
-  sed -n 's/^[[:space:]]*kind[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' silk.toml | head -n 1
+# Runs a command without CI or signing secrets in its environment.
+unprivileged() {
+  env -u GITHUB_TOKEN -u GH_TOKEN -u SILK_SIGNING_KEY -u SILK_SIGNING_PASSWORD \
+    -u INPUT_TOKEN -u INPUT_SIGNING_KEY -u INPUT_SIGNING_PASSWORD "$@"
+}
+
+# The workspace root that holds build/requests/plan.json, or $PWD when standalone.
+plan_root() {
+  local dir=$PWD top
+  top=$(git rev-parse --show-toplevel 2>/dev/null || printf /)
+  while :; do
+    if [ -f "$dir/silk.toml" ] && grep -Eq '^[[:space:]]*\[workspace\]([[:space:]]*(#.*)?)?$' "$dir/silk.toml"; then
+      printf '%s\n' "$dir"
+      return
+    fi
+    if [ "$dir" = "$top" ] || [ "$dir" = / ]; then
+      printf '%s\n' "$PWD"
+      return
+    fi
+    dir=$(dirname "$dir")
+  done
+}
+
+# Succeeds when the unprivileged build plan emits at least one root final executable.
+plan_has_executables() {
+  unprivileged silk plan --release >"$work/plan.out" 2>"$work/plan.err" \
+    || fail "silk plan failed while checking executables: $(tail -n 1 "$work/plan.err")"
+  local req_dir index req artifact emit
+  req_dir="$(plan_root)/build/requests"
+  index="$req_dir/plan.json"
+  [ -f "$index" ] || return 1
+  for req in $(jq -r '(.roots // .files // [])[]' "$index"); do
+    [ -f "$req_dir/$req" ] || continue
+    artifact=$(sed -n 's/^[[:space:]]*artifact[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$req_dir/$req" | head -n 1)
+    emit=$(sed -n 's/^[[:space:]]*emit[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$req_dir/$req" | head -n 1)
+    if [ "$artifact" = executable ] && [ "$emit" = final ]; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 tag_exists() {
@@ -152,14 +190,27 @@ verify() {
 }
 
 # Packs the package at its current manifest version into `$1`.
+# Optional $4: `snapshot` disables reusing `INPUT_PACKED_DIR`.
 pack() {
-  local out=$1 name=$2 version=$3 with_binaries=$binaries flags=()
-  if [ "$with_binaries" = auto ]; then
-    with_binaries=false
-    if [ "$(manifest_kind)" = executable ]; then with_binaries=true; fi
+  local out=$1 name=$2 version=$3 source=${4:-release} with_binaries=$binaries flags=() packed_dir=${INPUT_PACKED_DIR:-}
+  if [ "$source" != snapshot ] && [ -n "$packed_dir" ] && [ -f "$packed_dir/pack.json" ] && [ -d "$packed_dir/assets" ]; then
+    if jq -e --arg n "$name" --arg v "$version" '.archives[] | select(.name == $n and .version == $v)' "$packed_dir/pack.json" >/dev/null 2>&1; then
+      mkdir -p "$out"
+      cp "$packed_dir/assets/"* "$out/"
+      cp "$packed_dir/pack.json" "$work/pack.json"
+    else
+      packed_dir=
+    fi
+  else
+    packed_dir=
   fi
-  if [ "$with_binaries" = true ]; then flags+=(--bin); fi
-  silk pack --json --output "$out" ${flags[@]+"${flags[@]}"} > "$work/pack.json"
+  if [ -z "$packed_dir" ]; then
+    if [ "$with_binaries" = auto ]; then
+      if plan_has_executables; then with_binaries=true; else with_binaries=false; fi
+    fi
+    if [ "$with_binaries" = true ]; then flags+=(--bin); fi
+    unprivileged silk pack --json --output "$out" ${flags[@]+"${flags[@]}"} > "$work/pack.json"
+  fi
   if [ "$with_binaries" = artifacts ]; then
     [ -d "$artifacts" ] || fail "binaries is artifacts and the directory '$artifacts' does not exist"
     local found=false file
@@ -246,7 +297,7 @@ publish_snapshot() {
   # The archives carry the snapshot's version, so the manifest holds it while they are packed.
   cp silk.toml "$work/silk.toml"
   printf '%s' "$json" | jq -j .manifest > silk.toml
-  pack "$out" "$name" "$version" || { cp "$work/silk.toml" silk.toml; exit 1; }
+  pack "$out" "$name" "$version" snapshot || { cp "$work/silk.toml" silk.toml; exit 1; }
   cp "$work/silk.toml" silk.toml
   printf '%s' "$json" | jq -j .toml > "$out/changes-snapshot.toml"
   checksum_and_sign "$out" "$name" "$version"

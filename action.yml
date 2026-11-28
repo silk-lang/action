@@ -32,7 +32,7 @@ inputs:
   cache-paths:
     description: >-
       The directories to keep, one per line, relative to working-directory. `build` is where Silk
-      writes unless `[workspace].output-dir` or `[build].output-dir` names another directory.
+      writes by default.
     default: build
 outputs:
   version:
