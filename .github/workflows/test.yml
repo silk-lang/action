@@ -51,7 +51,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-      - uses: ./
+      - id: silk
+        uses: ./
         with:
           working-directory: test
           cache: false
@@ -68,6 +69,13 @@ jobs:
           test "${{ steps.release.outputs.mode }}" = version
           test "${{ steps.release.outputs.version }}" = 0.2.0
           test "$(git log -1 --format=%s)" = "Release action-test 0.2.0"
+      - name: Pin the installed Silk version for packing
+        shell: bash
+        env:
+          SILK_VER: ${{ steps.silk.outputs.version }}
+        run: |
+          ver="${SILK_VER%%+*}"
+          sed -i "s/^silk-version = .*/silk-version = \"$ver\"/" test/silk.toml
       - id: pack
         uses: ./pack
         with:
