@@ -61,6 +61,7 @@ they cannot fill the repository's cache quota.
 | `cache-save` | `auto` | `auto` saves on the default branch only. `always` and `never` do what they say. |
 | `cache-key` | the job id and matrix | Names this job's cache among the jobs of a workflow. |
 | `cache-paths` | `build` | The directories to keep, one per line, relative to `working-directory`. |
+| `cache-max-size` | `1500M` | Maximum size of Silk's shared cache (`SILK_CACHE_MAX_SIZE`), enforced after restore with `silk cache prune`. |
 
 ## Outputs
 

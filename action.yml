@@ -34,6 +34,11 @@ inputs:
       The directories to keep, one per line, relative to working-directory. `build` is where Silk
       writes by default.
     default: build
+  cache-max-size:
+    description: >-
+      Maximum size of Silk's shared cache (exported as `SILK_CACHE_MAX_SIZE` and enforced on
+      restored caches with `silk cache prune`). Leave empty to use Silk's default.
+    default: '1500M'
 outputs:
   version:
     description: The installed Silk version.
@@ -180,6 +185,7 @@ runs:
         MATRIX: ${{ toJSON(matrix) }}
         PATHS: ${{ inputs.cache-paths }}
         SAVE: ${{ inputs.cache-save }}
+        MAX_SIZE: ${{ inputs.cache-max-size }}
         ON_DEFAULT: ${{ github.ref_name == github.event.repository.default_branch }}
         VERSION: ${{ steps.install.outputs.version }}${{ steps.install-windows.outputs.version }}
       run: |
@@ -191,12 +197,37 @@ runs:
           fi
         fi
         echo "prefix=silk-${RUNNER_OS}-${RUNNER_ARCH}-${VERSION}-${name}-" >> "$GITHUB_OUTPUT"
+        if [ -n "$MAX_SIZE" ]; then
+          echo "SILK_CACHE_MAX_SIZE=$MAX_SIZE" >> "$GITHUB_ENV"
+        fi
+        cache_path=$(silk cache path 2>/dev/null | tr -d '\r' || true)
+        if [ "$cache_path" = workspace ]; then
+          cache_path=
+        fi
+        if [ -n "$cache_path" ] && [ "${RUNNER_OS:-}" = Windows ] && command -v cygpath >/dev/null 2>&1; then
+          cache_path=$(cygpath -u "$cache_path")
+        fi
+        workspace_dir=${GITHUB_WORKSPACE:-}
+        if [ -n "$workspace_dir" ] && [ "${RUNNER_OS:-}" = Windows ] && command -v cygpath >/dev/null 2>&1; then
+          workspace_dir=$(cygpath -u "$workspace_dir")
+        fi
+        case "$cache_path" in
+          /*)
+            if [ "$cache_path" = "/" ] || [ "$cache_path" = "$PWD" ] || [ -n "$workspace_dir" ] && [ "$cache_path" = "$workspace_dir" ]; then
+              cache_path=
+            fi
+            ;;
+          *)
+            cache_path=
+            ;;
+        esac
         {
           echo 'paths<<SILK_PATHS'
           printf '%s\n' "$PATHS" | while IFS= read -r line; do
             line=$(printf '%s' "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
             if [ -n "$line" ]; then echo "$PWD/$line"; fi
           done
+          if [ -n "$cache_path" ]; then echo "$cache_path"; fi
           echo "$HOME/.silk/git"
           echo 'SILK_PATHS'
         } >> "$GITHUB_OUTPUT"
@@ -250,3 +281,12 @@ runs:
         else
           echo "hit=false" >> "$GITHUB_OUTPUT"
         fi
+
+    - name: Prune restored Silk cache
+      if: inputs.cache == 'true' && inputs.cache-max-size != '' && steps.cache-status.outputs.hit == 'true'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        SILK_CACHE_MAX_SIZE: ${{ inputs.cache-max-size }}
+      run: |
+        silk cache prune --force --max-size "$SILK_CACHE_MAX_SIZE" || silk cache prune --max-size "$SILK_CACHE_MAX_SIZE" || true
