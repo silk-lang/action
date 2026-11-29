@@ -37,7 +37,7 @@ lib="$root/lib"
 mkdir -p "$lib/src"
 git -C "$lib" init --quiet -b main
 git -C "$lib" remote add origin "$GH_REMOTE"
-printf '[package]\nname = "greeter"\nversion = "0.1.0"\nsilk-version = "%s"\nkind = "library"\nsource = "src"\n' "$silk_version" > "$lib/silk.toml"
+printf '[package]\nname = "greeter"\nversion = "0.1.0"\nsilk-version = "%s"\nsource = "src"\n' "$silk_version" > "$lib/silk.toml"
 printf 'pub fn greet() -> i32 { return 42 }\n' > "$lib/src/lib.silk"
 printf 'build\n' > "$lib/.gitignore"
 cp "$root/release.pub" "$lib/minisign.pub"
@@ -146,7 +146,7 @@ mkdir -p "$tool/src"
 git -C "$tool" init --quiet -b main
 git --git-dir="$GH_REMOTE" update-ref -d refs/heads/main
 git -C "$tool" remote add origin "$GH_REMOTE"
-printf '[package]\nname = "hi"\nversion = "0.1.0"\nsilk-version = "%s"\nkind = "executable"\nsource = "src"\nmain = "main.silk"\n' "$silk_version" > "$tool/silk.toml"
+printf '[package]\nname = "hi"\nversion = "0.1.0"\nsilk-version = "%s"\nsource = "src"\n' "$silk_version" > "$tool/silk.toml"
 printf 'pub fn main() -> i32 { return 0 }\n' > "$tool/src/main.silk"
 printf 'build\n' > "$tool/.gitignore"
 cp "$root/release.pub" "$tool/minisign.pub"
